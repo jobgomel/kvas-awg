@@ -279,6 +279,7 @@ vpn_switch() {
             return 1
         fi
         "$SYSTEM_INIT_PATH" start
+        vpn_wait_ready 15 >/dev/null 2>&1 || true
         sleep 2
         vpn_sync_proxy42_mtu >/dev/null 2>&1 || true
         echo -e "${GREEN}Режим переключён на ${_target}:nwg${_target}.${NC}"
@@ -305,7 +306,7 @@ vpn_switch() {
         return 1
     fi
     "$SYSTEM_INIT_PATH" start
-    sleep 2
+    vpn_wait_ready 15 >/dev/null 2>&1 || true
     vpn_sync_proxy42_mtu >/dev/null 2>&1 || true
     echo -e "${GREEN}Режим переключён на 0:wireproxy.${NC}"
     if run_test; then
@@ -677,7 +678,7 @@ install_wireproxy() {
     if [ "$WAS_RUNNING" -eq 1 ]; then
         echo "Перезапуск службы..."
         "$SYSTEM_INIT_PATH" start
-        sleep 2
+        vpn_wait_ready 15 >/dev/null 2>&1 || true
         run_test
     else
         echo ""
@@ -837,7 +838,7 @@ EOF
     if [ "$_cfg_mode" = "0" ]; then
         echo "Перезапуск службы wireproxy-awg..."
         "$SYSTEM_INIT_PATH" restart
-        sleep 2
+        vpn_wait_ready 15 >/dev/null 2>&1 || true
     else
         echo -e "${YELLOW}Режим совместимости NDMS активен (${_cfg_mode}:nwg${_cfg_mode}):${NC}"
         echo "Конфиг awg.conf обновлён, но xray не перезапускается. Изменения применятся при переключении на режим 0:wireproxy."
@@ -1055,7 +1056,7 @@ case "$1" in
     start|restart)
         if [ -f "$SYSTEM_INIT_PATH" ]; then
             "$SYSTEM_INIT_PATH" "$1"
-            sleep 2
+            vpn_wait_ready 15 >/dev/null 2>&1 || true
             run_test
         else
             echo -e "${RED}Ошибка: Служба не инициализирована. Сначала выполните: kvas-awg add \"vpn://...\"${NC}"
