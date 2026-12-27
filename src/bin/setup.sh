@@ -106,7 +106,24 @@ if [ "$PRESERVED_ENV" -eq 0 ]; then
 fi
 
 # 6. Установка или обновление бинарника wireproxy-awg
-if [ ! -f "${APPS_DIR}/bin/wireproxy" ]; then
+# В режиме совместимости NDMS (VPN_MODE != 0) бинарник не восстанавливаем
+# автоматически (экономия места); установка — только явной командой kvas-awg install
+VPN_MODE_CUR="0"
+if [ -f "$TARGET_ENV" ]; then
+    VPN_MODE_CUR=$(grep -E '^[[:space:]]*VPN_MODE=' "$TARGET_ENV" 2>/dev/null | tail -n 1 | cut -d'=' -f2 | tr -d '" \t\r')
+    [ -z "$VPN_MODE_CUR" ] && VPN_MODE_CUR="0"
+fi
+case "$VPN_MODE_CUR" in
+    ''|*[!0-9]*) VPN_MODE_CUR="0" ;;
+esac
+if [ "$VPN_MODE_CUR" != "0" ]; then
+    echo "Режим совместимости NDMS активен (${VPN_MODE_CUR}:nwg${VPN_MODE_CUR}): установка wireproxy пропущена."
+    if [ -f "${APPS_DIR}/bin/wireproxy" ]; then
+        ln -sf "${APPS_DIR}/bin/wireproxy" /opt/bin/wireproxy
+    else
+        rm -f /opt/bin/wireproxy 2>/dev/null || true
+    fi
+elif [ ! -f "${APPS_DIR}/bin/wireproxy" ]; then
     /opt/bin/kvas-awg install
 else
     ln -sf "${APPS_DIR}/bin/wireproxy" /opt/bin/wireproxy

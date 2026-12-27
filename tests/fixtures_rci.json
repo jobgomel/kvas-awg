@@ -1,0 +1,114 @@
+{
+  "GigabitEthernet0": {
+    "id": "GigabitEthernet0",
+    "type": "GigabitEthernet",
+    "description": "WAN"
+  },
+  "Wireguard0": {
+    "id": "Wireguard0",
+    "index": 0,
+    "interface-name": "Wireguard0",
+    "type": "Wireguard",
+    "description": "awg-nl",
+    "link": "down",
+    "connected": "no",
+    "state": "down",
+    "mtu": 1324,
+    "wireguard": {
+      "public-key": "pub0",
+      "status": "down",
+      "peer": [
+        {
+          "public-key": "peer0",
+          "description": "netcraze",
+          "online": false,
+          "enabled": true
+        }
+      ]
+    }
+  },
+  "Wireguard1": {
+    "id": "Wireguard1",
+    "index": 1,
+    "interface-name": "Wireguard1",
+    "type": "Wireguard",
+    "description": "tester",
+    "link": "up",
+    "connected": "yes",
+    "state": "up",
+    "mtu": 1394,
+    "address": "10.8.1.8",
+    "mask": "255.255.255.255",
+    "wireguard": {
+      "public-key": "pub1",
+      "listen-port": 41979,
+      "status": "up",
+      "peer": [
+        {
+          "public-key": "peer1",
+          "description": "ihc-us",
+          "online": true,
+          "enabled": true
+        }
+      ]
+    }
+  },
+  "Wireguard2": {
+    "id": "Wireguard2",
+    "index": 2,
+    "interface-name": "Wireguard2",
+    "type": "Wireguard",
+    "description": "Wireguard VPN Server",
+    "link": "up",
+    "connected": "yes",
+    "state": "up",
+    "mtu": 1324,
+    "address": "172.16.6.1",
+    "mask": "255.255.255.0",
+    "wireguard": {
+      "public-key": "pub2",
+      "status": "up",
+      "server-owned": {
+      },
+      "peer": [
+        {
+          "public-key": "peer2",
+          "description": "skipper",
+          "online": false,
+          "enabled": true
+        }
+      ]
+    }
+  },
+  "Wireguard4": {
+    "id": "Wireguard4",
+    "index": 4,
+    "interface-name": "Wireguard4",
+    "type": "Wireguard",
+    "description": "Tunnel LAN",
+    "link": "up",
+    "connected": "yes",
+    "state": "up",
+    "mtu": 1324,
+    "address": "172.16.82.1",
+    "mask": "255.255.255.0",
+    "wireguard": {
+      "public-key": "pub4",
+      "status": "up",
+      "peer": [
+        {
+          "public-key": "peer4a",
+          "description": "Keenetic",
+          "online": true,
+          "enabled": true
+        },
+        {
+          "public-key": "peer4b",
+          "description": "Laptop",
+          "online": false,
+          "enabled": true
+        }
+      ]
+    }
+  }
+}

@@ -3,6 +3,11 @@
 
 ENV_FILE="/opt/apps/kvas-awg/etc/conf/env.sh"
 [ -f "$ENV_FILE" ] && . "$ENV_FILE"
+if [ -f /opt/apps/kvas-awg/bin/vpn_lib.sh ]; then
+    . /opt/apps/kvas-awg/bin/vpn_lib.sh
+elif [ -f "$(dirname "$0")/../../../bin/vpn_lib.sh" ]; then
+    . "$(dirname "$0")/../../../bin/vpn_lib.sh"
+fi
 
 PROXY_NAME="${KEENETIC_PROXY_NAME:-Proxy42}"
 
@@ -17,19 +22,27 @@ fi
 
 AWG_CONF="/opt/etc/awg/awg.conf"
 AWG_MTU=""
-if [ -f "$AWG_CONF" ]; then
-    AWG_MTU=$(awk -F '=' '
-        tolower($1) ~ /^[[:space:]]*mtu[[:space:]]*$/ {
-            gsub(/[[:space:]]/, "", $2)
-            print $2
-            exit
-        }
-    ' "$AWG_CONF" 2>/dev/null)
-fi
+MODE=$(vpn_current_mode 2>/dev/null || echo 0)
+if [ "$MODE" != "0" ]; then
+    AWG_MTU=$(vpn_get_nwg_mtu "$MODE" 2>/dev/null)
+    case "$AWG_MTU" in
+        ''|*[!0-9]*) exit 0 ;;
+    esac
+else
+    if [ -f "$AWG_CONF" ]; then
+        AWG_MTU=$(awk -F '=' '
+            tolower($1) ~ /^[[:space:]]*mtu[[:space:]]*$/ {
+                gsub(/[[:space:]]/, "", $2)
+                print $2
+                exit
+            }
+        ' "$AWG_CONF" 2>/dev/null)
+    fi
 
-case "$AWG_MTU" in
-    ''|*[!0-9]*) AWG_MTU="${DEFAULT_PROXY_MTU:-${DEFAULT_AWG_MTU:-1376}}" ;;
-esac
+    case "$AWG_MTU" in
+        ''|*[!0-9]*) AWG_MTU="${DEFAULT_PROXY_MTU:-${DEFAULT_AWG_MTU:-1376}}" ;;
+    esac
+fi
 
 DEV="${system_name}"
 if [ -z "$DEV" ]; then

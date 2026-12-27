@@ -32,24 +32,28 @@ else
     elif [ "$FREE_MB" -lt 30 ]; then
         echo -e "${YELLOW}ВНИМАНИЕ: Ограниченный объём свободной памяти!${NC}"
         echo -e "Свободно всего ${FREE_MB}MB во внутренней памяти роутера."
-        echo -n "Вы уверены, что хотите продолжить установку? [y/N]: "
-
-        # Чтение из tty обходит EOF закрытого пайпа curl | sh
-        if [ -c /dev/tty ]; then
-            read -r CONFIRM < /dev/tty
+        if [ "${KVAS_ASSUME_YES:-0}" = "1" ]; then
+            echo "Продолжаем установку (подтверждено переключением режима)..."
         else
-            read -r CONFIRM
-        fi
+            echo -n "Вы уверены, что хотите продолжить установку? [y/N]: "
 
-        case "$CONFIRM" in
-            [yY][eE][sS]|[yY])
-                echo "Продолжаем установку..."
-                ;;
-            *)
-                echo "Установка отменена пользователем."
-                exit 1
-                ;;
-        esac
+            # Чтение из tty обходит EOF закрытого пайпа curl | sh
+            if [ -c /dev/tty ]; then
+                read -r CONFIRM < /dev/tty
+            else
+                read -r CONFIRM
+            fi
+
+            case "$CONFIRM" in
+                [yY][eE][sS]|[yY])
+                    echo "Продолжаем установку..."
+                    ;;
+                *)
+                    echo "Установка отменена пользователем."
+                    exit 1
+                    ;;
+            esac
+        fi
     fi
 fi
 
