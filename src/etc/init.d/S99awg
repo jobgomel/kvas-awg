@@ -5,6 +5,7 @@ CONF="/opt/etc/awg/awg.conf"
 PIDFILE="/var/run/wireproxy.pid"
 LOGFILE="/var/log/wireproxy.log"
 ENV_FILE="/opt/apps/kvas-awg/etc/conf/env.sh"
+VPN_LIB="/opt/apps/kvas-awg/bin/vpn_lib.sh"
 
 WATCHDOG_PROG="/opt/apps/kvas-awg/etc/ndm/watchdog.sh"
 WATCHDOG_PID="/var/run/wireproxy-watchdog.pid"
@@ -13,64 +14,123 @@ MTU_HOOK="/opt/apps/kvas-awg/etc/ndm/ifstatechanged.d/010-awg-mtu.sh"
 
 # Подключаем параметры конфигурации среды и лимиты ресурсов
 [ -f "$ENV_FILE" ] && . "$ENV_FILE"
+[ -f "$VPN_LIB" ] && . "$VPN_LIB"
 
-case "$1" in
-    start)
-        [ "$ENABLED" != "yes" ] && exit 0
-        if [ ! -f "$CONF" ]; then
-            echo "Конфигурация $CONF не найдена. Сначала выполните: kvas-awg add"
+MODE=$(vpn_current_mode 2>/dev/null || echo 0)
+if [ "$MODE" != "0" ]; then
+    PROG="${XRAY_BIN:-/opt/sbin/xray}"
+    CONF="${XRAY_CONF:-/opt/etc/awg/proxy.conf}"
+    PIDFILE="${XRAY_PIDFILE:-/var/run/kvas-awg-xray.pid}"
+    LOGFILE="${XRAY_LOGFILE:-/tmp/kvas-awg-xray.log}"
+fi
+
+start_watchdog() {
+    if [ -x "$WATCHDOG_PROG" ]; then
+        if [ ! -f "$WATCHDOG_PID" ] || ! kill -0 "$(cat "$WATCHDOG_PID")" 2>/dev/null; then
+            "$WATCHDOG_PROG" >/dev/null 2>&1 &
+            echo $! > "$WATCHDOG_PID"
+        fi
+    fi
+}
+
+apply_mtu_hook() {
+    SYSTEM_HOOK="/opt/etc/ndm/ifstatechanged.d/010-awg-mtu.sh"
+    if [ -f "$MTU_HOOK" ]; then
+        chmod +x "$MTU_HOOK" 2>/dev/null || true
+        if [ ! -L "$SYSTEM_HOOK" ] && [ ! -f "$SYSTEM_HOOK" ]; then
+            mkdir -p /opt/etc/ndm/ifstatechanged.d 2>/dev/null || true
+            ln -sf "$MTU_HOOK" "$SYSTEM_HOOK" 2>/dev/null || true
+        fi
+        "$MTU_HOOK" >/dev/null 2>&1 &
+    fi
+    if [ "$MODE" != "0" ]; then
+        vpn_sync_proxy42_mtu >/dev/null 2>&1 || true
+    fi
+}
+
+start_impl() {
+    [ "$ENABLED" != "yes" ] && exit 0
+
+    if [ "$MODE" != "0" ]; then
+        if [ ! -x "$PROG" ]; then
+            echo "Бинарник xray $PROG не найден. Установите пакет xray (kvas)."
             exit 1
         fi
-        if [ ! -x "$PROG" ]; then
-            echo "Бинарник $PROG не найден. Выполните: kvas-awg install"
+        _line=$(vpn_get_iface "$MODE")
+        if [ -z "$_line" ]; then
+            echo "Интерфейс Wireguard${MODE}/$(vpn_nwg_for_index "$MODE") не найден. Выполните: kvas-awg vpn set"
+            exit 1
+        fi
+        _ip=$(printf '%s\n' "$_line" | cut -d'|' -f4)
+        if [ -z "$_ip" ]; then
+            echo "У интерфейса Wireguard${MODE} нет IPv4-адреса. Выполните: kvas-awg vpn set"
+            exit 1
+        fi
+        if ! vpn_generate_xray_config "$MODE" "$CONF"; then
+            echo "Не удалось сформировать конфиг $CONF для режима ${MODE}:nwg${MODE}."
             exit 1
         fi
         if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-            echo "AmneziaWG (wireproxy) уже запущен."
+            echo "AmneziaWG (NDMS xray, nwg${MODE}) уже запущен."
         else
-            LOG_ARGS=""
-            [ "${LOG_LEVEL:-silent}" != "debug" ] && LOG_ARGS="-s"
-
-            GOMAXPROCS="${GOMAXPROCS:-2}" \
-            GOMEMLIMIT="${GOMEMLIMIT:-24MiB}" \
-            GOGC="${GOGC:-25}" \
-            GODEBUG="${GODEBUG:-madvdontneed=1}" \
-            $PROG $LOG_ARGS -c "$CONF" >> "$LOGFILE" 2>&1 &
+            vpn_rotate_log "$LOGFILE" "${MAX_LOG_SIZE:-262144}"
+            "$PROG" run -format=json -c "$CONF" >> "$LOGFILE" 2>&1 &
             echo $! > "$PIDFILE"
             touch "$ACTIVE_FLAG"
-            echo "AmneziaWG (wireproxy) успешно запущен."
+            echo "AmneziaWG (NDMS xray, nwg${MODE}) успешно запущен."
         fi
+        start_watchdog
+        apply_mtu_hook
+        return 0
+    fi
 
-        # Запуск фонового мониторинга
-        if [ -x "$WATCHDOG_PROG" ]; then
-            if [ ! -f "$WATCHDOG_PID" ] || ! kill -0 "$(cat "$WATCHDOG_PID")" 2>/dev/null; then
-                "$WATCHDOG_PROG" >/dev/null 2>&1 &
-                echo $! > "$WATCHDOG_PID"
-            fi
-        fi
+    if [ ! -f "$CONF" ]; then
+        echo "Конфигурация $CONF не найдена. Сначала выполните: kvas-awg add"
+        exit 1
+    fi
+    if [ ! -x "$PROG" ]; then
+        echo "Бинарник $PROG не найден. Выполните: kvas-awg install"
+        exit 1
+    fi
+    if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+        echo "AmneziaWG (wireproxy) уже запущен."
+    else
+        LOG_ARGS=""
+        [ "${LOG_LEVEL:-silent}" != "debug" ] && LOG_ARGS="-s"
 
-        # Применение MTU интерфейса и TCPMSS clamp (с самовосстановлением хука)
-        SYSTEM_HOOK="/opt/etc/ndm/ifstatechanged.d/010-awg-mtu.sh"
-        if [ -f "$MTU_HOOK" ]; then
-            chmod +x "$MTU_HOOK" 2>/dev/null || true
-            if [ ! -L "$SYSTEM_HOOK" ] && [ ! -f "$SYSTEM_HOOK" ]; then
-                mkdir -p /opt/etc/ndm/ifstatechanged.d 2>/dev/null || true
-                ln -sf "$MTU_HOOK" "$SYSTEM_HOOK" 2>/dev/null || true
-            fi
-            "$MTU_HOOK" >/dev/null 2>&1 &
-        fi
-        ;;
-    stop)
-        # 1. Принудительная остановка мониторинга
-        rm -f "$ACTIVE_FLAG"
-        if [ -f "$WATCHDOG_PID" ]; then
-            kill "$(cat "$WATCHDOG_PID")" 2>/dev/null
-            rm -f "$WATCHDOG_PID"
-        fi
-        EXTRA_PIDS=$(ps -w 2>/dev/null | grep "[k]vas-awg/etc/ndm/watchdog.sh" | awk '{print $1}')
-        [ -n "$EXTRA_PIDS" ] && kill $EXTRA_PIDS 2>/dev/null || true
+        GOMAXPROCS="${GOMAXPROCS:-2}" \
+        GOMEMLIMIT="${GOMEMLIMIT:-24MiB}" \
+        GOGC="${GOGC:-25}" \
+        GODEBUG="${GODEBUG:-madvdontneed=1}" \
+        $PROG $LOG_ARGS -c "$CONF" >> "$LOGFILE" 2>&1 &
+        echo $! > "$PIDFILE"
+        touch "$ACTIVE_FLAG"
+        echo "AmneziaWG (wireproxy) успешно запущен."
+    fi
+    start_watchdog
+    apply_mtu_hook
+}
 
-        # 2. Остановка основного демона wireproxy
+stop_impl() {
+    # 1. Принудительная остановка мониторинга
+    rm -f "$ACTIVE_FLAG"
+    if [ -f "$WATCHDOG_PID" ]; then
+        kill "$(cat "$WATCHDOG_PID")" 2>/dev/null
+        rm -f "$WATCHDOG_PID"
+    fi
+    EXTRA_PIDS=$(ps -w 2>/dev/null | grep "[k]vas-awg/etc/ndm/watchdog.sh" | awk '{print $1}')
+    [ -n "$EXTRA_PIDS" ] && kill $EXTRA_PIDS 2>/dev/null || true
+
+    # 2. Остановка основного демона
+    if [ "$MODE" != "0" ]; then
+        if [ -f "$PIDFILE" ]; then
+            kill "$(cat "$PIDFILE")" 2>/dev/null
+            rm -f "$PIDFILE"
+            echo "AmneziaWG (NDMS xray, nwg${MODE}) остановлен."
+        else
+            echo "AmneziaWG (NDMS xray, nwg${MODE}) не был запущен."
+        fi
+    else
         if [ -f "$PIDFILE" ]; then
             kill "$(cat "$PIDFILE")" 2>/dev/null
             rm -f "$PIDFILE"
@@ -79,30 +139,43 @@ case "$1" in
             killall wireproxy 2>/dev/null
             echo "AmneziaWG (wireproxy) не был запущен."
         fi
-        ;;
-    restart)
-        $0 stop && sleep 2 && $0 start
-        ;;
-    status)
-        if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-            PID=$(cat "$PIDFILE")
+    fi
+}
+
+status_impl() {
+    if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+        PID=$(cat "$PIDFILE")
+        if [ "$MODE" != "0" ]; then
+            echo "AmneziaWG (NDMS xray, nwg${MODE}) запущен (PID: $PID)."
+        else
             echo "AmneziaWG (wireproxy) запущен (PID: $PID)."
-            if [ -r "/proc/$PID/status" ]; then
-                TH_CNT=$(grep -i '^Threads:' "/proc/$PID/status" 2>/dev/null | awk '{print $2}')
-                VM_RSS=$(grep -i '^VmRSS:' "/proc/$PID/status" 2>/dev/null | awk '{print $2, $3}')
-                [ -n "$TH_CNT" ] && [ -n "$VM_RSS" ] && echo "Ресурсы: ${TH_CNT} потоков, память (RSS): ${VM_RSS}."
-            fi
-            if [ -f "$WATCHDOG_PID" ] && kill -0 "$(cat "$WATCHDOG_PID")" 2>/dev/null; then
-                echo "Мониторинг активен (PID: $(cat "$WATCHDOG_PID"))."
-            else
-                echo "Мониторинг не активен."
-            fi
-            exit 0
+        fi
+        if [ -r "/proc/$PID/status" ]; then
+            TH_CNT=$(grep -i '^Threads:' "/proc/$PID/status" 2>/dev/null | awk '{print $2}')
+            VM_RSS=$(grep -i '^VmRSS:' "/proc/$PID/status" 2>/dev/null | awk '{print $2, $3}')
+            [ -n "$TH_CNT" ] && [ -n "$VM_RSS" ] && echo "Ресурсы: ${TH_CNT} потоков, память (RSS): ${VM_RSS}."
+        fi
+        if [ -f "$WATCHDOG_PID" ] && kill -0 "$(cat "$WATCHDOG_PID")" 2>/dev/null; then
+            echo "Мониторинг активен (PID: $(cat "$WATCHDOG_PID"))."
+        else
+            echo "Мониторинг не активен."
+        fi
+        exit 0
+    else
+        if [ "$MODE" != "0" ]; then
+            echo "AmneziaWG (NDMS xray, nwg${MODE}) остановлен."
         else
             echo "AmneziaWG (wireproxy) остановлен."
-            exit 1
         fi
-        ;;
+        exit 1
+    fi
+}
+
+case "$1" in
+    start)   start_impl ;;
+    stop)    stop_impl ;;
+    restart) $0 stop && sleep 2 && $0 start ;;
+    status)  status_impl ;;
     *)
         echo "Использование: $0 {start|stop|restart|status}"
         exit 1

@@ -8,7 +8,7 @@ ENV_CONFIG="${APP_BASE}/etc/conf/env.sh"
 VERSION_FILE="${APP_BASE}/version"
 
 # Определение текущей версии пакета
-APP_VER="1.2.0"
+APP_VER="1.4.0"
 if [ -f "$VERSION_FILE" ]; then
     APP_VER=$(cat "$VERSION_FILE" 2>/dev/null | tr -d '\r\n')
 elif [ -f "$(dirname "$0")/../version" ]; then
@@ -27,6 +27,14 @@ elif [ "$1" = "-v" ] || [ "$1" = "--version" ] || [ "$1" = "-V" ] || [ "$1" = "v
 else
     echo "Критическая ошибка: Файл конфигурации среды $ENV_CONFIG не найден!"
     exit 1
+fi
+
+# Общие функции режима совместимости с WireGuard NDMS
+VPN_LIB="${APP_BASE}/bin/vpn_lib.sh"
+if [ -f "$VPN_LIB" ]; then
+    . "$VPN_LIB"
+elif [ -f "$(dirname "$0")/vpn_lib.sh" ]; then
+    . "$(dirname "$0")/vpn_lib.sh"
 fi
 
 # Цвета по умолчанию (на случай вызова без файлов конфигурации)
@@ -48,6 +56,9 @@ FINAL_CONFIG_PATH="${FINAL_CONFIG_DIR}/awg.conf"
 SYSTEM_INIT_PATH="/opt/etc/init.d/S99awg"
 PIDFILE="/var/run/wireproxy.pid"
 LOGFILE="/var/log/wireproxy.log"
+PROXY_CONF="/opt/etc/awg/proxy.conf"
+XRAY_PIDFILE="/var/run/kvas-awg-xray.pid"
+XRAY_LOGFILE="/tmp/kvas-awg-xray.log"
 
 detect_hardware() {
     [ -n "$TOTAL_MEM_MB" ] && [ -n "$CPUS" ] && return
@@ -179,9 +190,241 @@ manage_mode() {
     fi
 }
 
+vpn_show_current() {
+    _idx=$(vpn_current_mode)
+    if [ "$_idx" = "0" ]; then
+        echo "0:wireproxy"
+    else
+        echo "${_idx}:$(vpn_nwg_for_index "$_idx")"
+    fi
+}
+
+vpn_cleanup_wireproxy_if_needed() {
+    _free=$(df -m /opt 2>/dev/null | tail -n 1 | awk '{print $4}')
+    case "$_free" in
+        ''|*[!0-9]*) return 0 ;;
+    esac
+    _threshold="${COMPAT_KEEP_SPACE_MB:-100}"
+    case "$_threshold" in
+        ''|*[!0-9]*) _threshold=100 ;;
+    esac
+    if [ "$_free" -lt "$_threshold" ]; then
+        if [ -f "$BIN_PATH" ] || [ -L /opt/bin/wireproxy ]; then
+            rm -f "$BIN_PATH" /opt/bin/wireproxy
+            echo -e "${YELLOW}Свободно ${_free}MB на /opt (порог ${_threshold}MB): бинарник wireproxy удалён для экономии места.${NC}"
+        fi
+    else
+        echo "Свободно ${_free}MB на /opt (порог ${_threshold}MB): бинарник wireproxy сохранён."
+    fi
+}
+
+vpn_switch() {
+    _target=$(printf '%s' "$1" | tr -d ' \t\r')
+    case "$_target" in
+        ''|*[!0-9]*)
+            echo -e "${RED}Ошибка: неверный номер режима '$_target'.${NC}"
+            return 1
+            ;;
+    esac
+
+    if [ "$_target" != "0" ]; then
+        _line=$(vpn_get_iface "$_target")
+        if [ -z "$_line" ]; then
+            echo -e "${RED}Ошибка: WireGuard-подключение Wireguard${_target}/nwg${_target} не найдено.${NC}"
+            return 1
+        fi
+        _server=$(printf '%s\n' "$_line" | cut -d'|' -f7)
+        if [ "$_server" = "1" ]; then
+            echo -e "${RED}Ошибка: Wireguard${_target} является серверным подключением, выбор недоступен.${NC}"
+            return 1
+        fi
+        _ip=$(printf '%s\n' "$_line" | cut -d'|' -f4)
+        if [ -z "$_ip" ]; then
+            echo -e "${RED}Ошибка: у Wireguard${_target} нет IPv4-адреса.${NC}"
+            return 1
+        fi
+        _state=$(printf '%s\n' "$_line" | cut -d'|' -f5)
+        if [ "$_state" != "up" ]; then
+            echo -e "${YELLOW}Предупреждение: Wireguard${_target} находится в состоянии '${_state:-unknown}'.${NC}"
+        fi
+        if [ ! -x "$XRAY_BIN" ] || ! "$XRAY_BIN" --version >/dev/null 2>&1; then
+            echo -e "${RED}Ошибка: xray не установлен или не запускается ($XRAY_BIN --version).${NC}"
+            echo -e "Установите пакет xray (kvas) и повторите переключение."
+            return 1
+        fi
+        if ! vpn_generate_xray_config "$_target" "$PROXY_CONF"; then
+            echo -e "${RED}Ошибка: не удалось сформировать $PROXY_CONF.${NC}"
+            return 1
+        fi
+        echo -e "Сформирован конфиг: ${GREEN}${PROXY_CONF}${NC}"
+        _xtest=$("$XRAY_BIN" run -test -format=json -c "$PROXY_CONF" 2>&1)
+        if [ $? -ne 0 ]; then
+            echo -e "${RED}Ошибка: xray отклонил конфиг $PROXY_CONF:${NC}"
+            printf '%s\n' "$_xtest" | head -n 5
+            return 1
+        fi
+
+        if [ -f "$SYSTEM_INIT_PATH" ]; then
+            "$SYSTEM_INIT_PATH" stop >/dev/null 2>&1 || true
+        fi
+        update_env_var "VPN_MODE" "$_target"
+        . "$ENV_CONFIG"
+
+        vpn_cleanup_wireproxy_if_needed
+
+        if [ ! -f "$SYSTEM_INIT_PATH" ]; then
+            echo -e "${RED}Ошибка: служба $SYSTEM_INIT_PATH не инициализирована.${NC}"
+            return 1
+        fi
+        "$SYSTEM_INIT_PATH" start
+        sleep 2
+        vpn_sync_proxy42_mtu >/dev/null 2>&1 || true
+        echo -e "${GREEN}Режим переключён на ${_target}:nwg${_target}.${NC}"
+        if run_test; then
+            return 0
+        else
+            echo -e "${YELLOW}Тест прокси не пройден. Режим сохранён; проверьте настройки и повторите '${APP_NAME} vpn set'.${NC}"
+            return 1
+        fi
+    fi
+
+    # Возврат на wireproxy (режим 0)
+    if [ ! -x "$BIN_PATH" ]; then
+        echo -e "${YELLOW}Бинарник wireproxy отсутствует, требуется установка...${NC}"
+        KVAS_ASSUME_YES=1 install_wireproxy
+    fi
+    if [ -f "$SYSTEM_INIT_PATH" ]; then
+        "$SYSTEM_INIT_PATH" stop >/dev/null 2>&1 || true
+    fi
+    update_env_var "VPN_MODE" "0"
+    . "$ENV_CONFIG"
+    if [ ! -f "$SYSTEM_INIT_PATH" ]; then
+        echo -e "${RED}Ошибка: служба $SYSTEM_INIT_PATH не инициализирована.${NC}"
+        return 1
+    fi
+    "$SYSTEM_INIT_PATH" start
+    sleep 2
+    vpn_sync_proxy42_mtu >/dev/null 2>&1 || true
+    echo -e "${GREEN}Режим переключён на 0:wireproxy.${NC}"
+    if run_test; then
+        return 0
+    else
+        echo -e "${YELLOW}Тест прокси не пройден. Режим сохранён; проверьте настройки и повторите '${APP_NAME} vpn set'.${NC}"
+        return 1
+    fi
+}
+
+manage_vpn() {
+    _sub="$1"
+    _arg="$2"
+    case "$_sub" in
+        "")
+            vpn_show_current
+            ;;
+        set)
+            if [ -n "$_arg" ]; then
+                _arg=$(printf '%s' "$_arg" | tr -d ' \t\r')
+                case "$_arg" in
+                    q|Q) return 0 ;;
+                esac
+                vpn_switch "$_arg"
+                return $?
+            fi
+
+            _cur=$(vpn_current_mode)
+            _cur_desc="0:wireproxy"
+            [ "$_cur" != "0" ] && _cur_desc="${_cur}:$(vpn_nwg_for_index "$_cur")"
+            echo "Текущий режим: ${_cur_desc}"
+            echo ""
+            if [ "$_cur" = "0" ]; then
+                echo -e " ${GREEN}*0. wireproxy (текущий)${NC}"
+            else
+                echo "  0. wireproxy"
+            fi
+
+            _scan=$(vpn_scan_interfaces)
+            if [ -n "$_scan" ]; then
+                printf '%s\n' "$_scan" | while IFS='|' read -r _idx _nwg _desc _ip _state _mtu _server _peers _mask; do
+                    [ -z "$_idx" ] && continue
+                    [ -z "$_desc" ] && _desc="-"
+                    [ -z "$_ip" ] && _ip="-"
+                    [ -z "$_state" ] && _state="unknown"
+                    [ -z "$_mtu" ] && _mtu="-"
+                    [ -z "$_peers" ] && _peers="-"
+                    if [ "$_server" = "1" ]; then
+                        printf "    - %-5s %-24s %-15s %-7s mtu %-5s %s [server, выбор недоступен]\n" \
+                            "$_nwg" "$_desc" "$_ip" "$_state" "$_mtu" "$_peers"
+                    elif [ "$_idx" = "0" ]; then
+                        printf "    - %-5s %-24s %-15s %-7s mtu %-5s %s [индекс 0 зарезервирован: wireproxy]\n" \
+                            "$_nwg" "$_desc" "$_ip" "$_state" "$_mtu" "$_peers"
+                    elif [ "$_idx" = "$_cur" ]; then
+                        printf " ${GREEN}*%s.${NC} %-5s %-24s %-15s %-7s mtu %-5s %s\n" \
+                            "$_idx" "$_nwg" "$_desc" "$_ip" "$_state" "$_mtu" "$_peers"
+                    else
+                        printf "  %s. %-5s %-24s %-15s %-7s mtu %-5s %s\n" \
+                            "$_idx" "$_nwg" "$_desc" "$_ip" "$_state" "$_mtu" "$_peers"
+                    fi
+                done
+            fi
+
+            while :; do
+                printf "\nВыберите режим или q для выхода: "
+                if ! read -r _choice; then
+                    echo ""
+                    return 0
+                fi
+                _choice=$(printf '%s' "$_choice" | tr -d ' \t\r')
+                case "$_choice" in
+                    ''|q|Q) return 0 ;;
+                esac
+                case "$_choice" in
+                    *[!0-9]*)
+                        echo -e "${RED}Неверный выбор: '$_choice'${NC}"
+                        continue
+                        ;;
+                esac
+                if [ "$_choice" = "0" ]; then
+                    vpn_switch 0
+                    return $?
+                fi
+                _line=$(vpn_get_iface "$_choice")
+                if [ -z "$_line" ]; then
+                    echo -e "${RED}WireGuard-подключение с номером $_choice не найдено.${NC}"
+                    continue
+                fi
+                _server=$(printf '%s\n' "$_line" | cut -d'|' -f7)
+                if [ "$_server" = "1" ]; then
+                    echo -e "${RED}Серверные подключения выбирать нельзя.${NC}"
+                    continue
+                fi
+                _ip=$(printf '%s\n' "$_line" | cut -d'|' -f4)
+                if [ -z "$_ip" ]; then
+                    echo -e "${RED}У выбранного подключения нет IPv4-адреса.${NC}"
+                    continue
+                fi
+                vpn_switch "$_choice"
+                return $?
+            done
+            ;;
+        *)
+            echo "Использование: ${APP_NAME} vpn [set [0|N]]"
+            return 1
+            ;;
+    esac
+}
+
 show_status() {
     echo "=== Менеджер Kvas-AmneziaWG (v${APP_VER}) ==="
-    if [ -f "$BIN_PATH" ]; then
+    _vpn_mode=$(vpn_current_mode)
+    if [ "$_vpn_mode" != "0" ]; then
+        if [ -x "$XRAY_BIN" ]; then
+            VERSION=$("$XRAY_BIN" --version 2>/dev/null | head -n 1)
+            [ -z "$VERSION" ] && VERSION="Установлен"
+            echo -e "Статус: ${GREEN}Установлен${NC} (xray: $VERSION)"
+        else
+            echo -e "Статус: ${RED}xray не установлен${NC} ($XRAY_BIN)"
+        fi
+    elif [ -f "$BIN_PATH" ]; then
         VERSION=$($BIN_PATH -v 2>/dev/null | head -n 1)
         [ -z "$VERSION" ] && VERSION=$($BIN_PATH --help 2>&1 | head -n 1)
         [ -z "$VERSION" ] && VERSION="Установлен"
@@ -200,19 +443,41 @@ show_status() {
     esac
     echo -e "Профиль ресурсов: ${BLUE}${P_DESC}${NC} [GOMAXPROCS=${GOMAXPROCS:-2}, GOMEMLIMIT=${GOMEMLIMIT:-24MiB}, GOGC=${GOGC:-25}]"
 
-    if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-        PID=$(cat "$PIDFILE")
-        echo -e "Служба: ${GREEN}Запущена${NC} (PID: $PID)"
+    _svc_pidfile="$PIDFILE"
+    _svc_label="Служба"
+    if [ "$_vpn_mode" != "0" ]; then
+        _svc_pidfile="$XRAY_PIDFILE"
+        _svc_label="Служба (xray)"
+    fi
+    if [ -f "$_svc_pidfile" ] && kill -0 "$(cat "$_svc_pidfile")" 2>/dev/null; then
+        PID=$(cat "$_svc_pidfile")
+        echo -e "${_svc_label}: ${GREEN}Запущена${NC} (PID: $PID)"
         if [ -r "/proc/$PID/status" ]; then
             TH_CNT=$(grep -i '^Threads:' "/proc/$PID/status" 2>/dev/null | awk '{print $2}')
             VM_RSS=$(grep -i '^VmRSS:' "/proc/$PID/status" 2>/dev/null | awk '{print $2, $3}')
             [ -n "$TH_CNT" ] && [ -n "$VM_RSS" ] && echo -e " -> Ресурсы процесса: ${TH_CNT} потоков, память (RSS): ${VM_RSS}"
         fi
     else
-        echo -e "Служба: ${RED}Остановлена${NC}"
+        echo -e "${_svc_label}: ${RED}Остановлена${NC}"
     fi
 
-    if [ -f "$FINAL_CONFIG_PATH" ]; then
+    if [ "$_vpn_mode" = "0" ]; then
+        echo -e "Режим VPN: ${BLUE}0:wireproxy${NC}"
+    else
+        _vpn_line=$(vpn_get_iface "$_vpn_mode")
+        _vpn_desc=$(printf '%s\n' "$_vpn_line" | cut -d'|' -f3)
+        _vpn_ip=$(printf '%s\n' "$_vpn_line" | cut -d'|' -f4)
+        _vpn_mtu=$(printf '%s\n' "$_vpn_line" | cut -d'|' -f6)
+        _vpn_state=$(printf '%s\n' "$_vpn_line" | cut -d'|' -f5)
+        echo -e "Режим VPN: ${BLUE}${_vpn_mode}:$(vpn_nwg_for_index "$_vpn_mode")${NC} (${_vpn_desc:-?}, ${_vpn_ip:-?}, MTU ${_vpn_mtu:-?}, ${_vpn_state:-?}) [xray]"
+    fi
+
+    if [ "$_vpn_mode" != "0" ] && [ -f "$PROXY_CONF" ]; then
+        echo -e "Конфигурация: ${GREEN}Активна${NC} ($PROXY_CONF)"
+        SEND_IP=$(grep -oE '"sendThrough"[[:space:]]*:[[:space:]]*"[^"]+"' "$PROXY_CONF" 2>/dev/null | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/')
+        [ -n "$SEND_IP" ] && echo " -> sendThrough: $SEND_IP"
+        echo " -> SOCKS5: ${XRAY_LISTEN_IP:-127.0.0.1}:${PROXY_LOCAL_PORT_SOCKS:-10818}"
+    elif [ -f "$FINAL_CONFIG_PATH" ]; then
         echo -e "Конфигурация: ${GREEN}Активна${NC} ($FINAL_CONFIG_PATH)"
         ENDPOINT=$(grep -i '^[[:space:]]*Endpoint' "$FINAL_CONFIG_PATH" | head -n 1 | awk -F'=' '{print $2}' | tr -d ' 
 ')
@@ -237,6 +502,8 @@ show_status() {
     echo "  ${APP_NAME} uninstall        - Полное удаление пакета и интеграции"
     echo -e "  ${APP_NAME} add ${BLUE}\"link\"${NC}       - Импорт 'vpn://...', 'awg://...', Base64 или файла"
     echo "  ${APP_NAME} mode [eco|...]   - Управление профилем ресурсов (ОЗУ/CPU)"
+    echo "  ${APP_NAME} vpn              - Показать режим VPN (0:wireproxy | N:nwgN)"
+    echo "  ${APP_NAME} vpn set [0|N]    - Переключить режим совместимости с NDMS"
     echo "  ${APP_NAME} test             - Экспресс-тест проксирования туннеля"
     echo "  ${APP_NAME} log              - Просмотр журнала работы демона"
     echo "  ${APP_NAME} start | stop | restart"
@@ -298,9 +565,12 @@ install_wireproxy() {
 
     echo -e "Скачиваем ${BLUE}wireproxy-awg ${LATEST_VERSION}${NC} для ${YELLOW}${BINARY_ARCH}${NC}..."
     if ! curl -4 -L -f --connect-timeout 20 -o "$TMP_ARCHIVE" "$DOWNLOAD_URL"; then
-        echo -e "${RED}Ошибка: Не удалось скачать архив с GitHub (${DOWNLOAD_URL}).${NC}"
-        rm -rf "$TMP_DIR"
-        exit 1
+        echo -e "${YELLOW}Прямая загрузка не удалась, пробуем через локальный SOCKS5 ${PROXY_LOCAL_IP:-127.0.0.1}:${PROXY_LOCAL_PORT_SOCKS:-10818}...${NC}"
+        if ! curl -4 -L -f --connect-timeout 20 -x "socks5h://${PROXY_LOCAL_IP:-127.0.0.1}:${PROXY_LOCAL_PORT_SOCKS:-10818}" -o "$TMP_ARCHIVE" "$DOWNLOAD_URL"; then
+            echo -e "${RED}Ошибка: Не удалось скачать архив с GitHub (${DOWNLOAD_URL}).${NC}"
+            rm -rf "$TMP_DIR"
+            exit 1
+        fi
     fi
 
     echo "Распаковка архива..."
@@ -529,18 +799,33 @@ EOF
     ln -sf "$TEMPLATE_INIT" "$SYSTEM_INIT_PATH"
     chmod +x "$TEMPLATE_INIT" "$SYSTEM_INIT_PATH"
 
-    echo "Перезапуск службы wireproxy-awg..."
-    "$SYSTEM_INIT_PATH" restart
-    sleep 2
+    _cfg_mode=$(vpn_current_mode)
+    if [ "$_cfg_mode" = "0" ]; then
+        echo "Перезапуск службы wireproxy-awg..."
+        "$SYSTEM_INIT_PATH" restart
+        sleep 2
+    else
+        echo -e "${YELLOW}Режим совместимости NDMS активен (${_cfg_mode}:nwg${_cfg_mode}):${NC}"
+        echo "Конфиг awg.conf обновлён, но xray не перезапускается. Изменения применятся при переключении на режим 0:wireproxy."
+    fi
 
     # 9. Определение MTU для виртуального интерфейса KeeneticOS
-    PARSED_MTU=$(grep -Ei '^[[:space:]]*MTU[[:space:]]*=' "$FINAL_CONFIG_PATH" | head -n 1 | awk -F '=' '{print $2}' | tr -d ' \r\n\t')
-    if [ -n "$PARSED_MTU" ] && [ "$PARSED_MTU" -ge 576 ] 2>/dev/null && [ "$PARSED_MTU" -le 9000 ] 2>/dev/null; then
-        TARGET_MTU="$PARSED_MTU"
-        echo -e "Определен MTU из конфигурации AWG: ${GREEN}${TARGET_MTU}${NC}"
+    if [ "$_cfg_mode" != "0" ]; then
+        TARGET_MTU=$(vpn_get_nwg_mtu "$_cfg_mode")
+        if [ -n "$TARGET_MTU" ] && [ "$TARGET_MTU" -ge 576 ] 2>/dev/null && [ "$TARGET_MTU" -le 9000 ] 2>/dev/null; then
+            echo -e "Определен MTU из nwg${_cfg_mode}: ${GREEN}${TARGET_MTU}${NC}"
+        else
+            TARGET_MTU="${DEFAULT_PROXY_MTU:-1376}"
+        fi
     else
-        TARGET_MTU="${DEFAULT_PROXY_MTU:-1376}"
-        echo -e "MTU не указан в конфигурации AWG, используется значение по умолчанию: ${YELLOW}${TARGET_MTU}${NC}"
+        PARSED_MTU=$(grep -Ei '^[[:space:]]*MTU[[:space:]]*=' "$FINAL_CONFIG_PATH" | head -n 1 | awk -F '=' '{print $2}' | tr -d ' \r\n\t')
+        if [ -n "$PARSED_MTU" ] && [ "$PARSED_MTU" -ge 576 ] 2>/dev/null && [ "$PARSED_MTU" -le 9000 ] 2>/dev/null; then
+            TARGET_MTU="$PARSED_MTU"
+            echo -e "Определен MTU из конфигурации AWG: ${GREEN}${TARGET_MTU}${NC}"
+        else
+            TARGET_MTU="${DEFAULT_PROXY_MTU:-1376}"
+            echo -e "MTU не указан в конфигурации AWG, используется значение по умолчанию: ${YELLOW}${TARGET_MTU}${NC}"
+        fi
     fi
 
     # 10. Интеграция с KeeneticOS RCI API
@@ -598,6 +883,7 @@ uninstall_packet() {
 
     echo "Удаление симлинков и файлов пакета..."
     rm -f /opt/bin/kvas-awg /opt/bin/wireproxy /opt/etc/ndm/ifstatechanged.d/010-awg-mtu.sh "$SYSTEM_INIT_PATH" "$PIDFILE" "$LOGFILE"
+    rm -f "$PROXY_CONF" "$XRAY_PIDFILE" "$XRAY_LOGFILE"
     rm -rf "$FINAL_CONFIG_DIR" "$APP_BASE"
     echo -e "${GREEN}Пакет kvas-awg успешно и полностью удален.${NC}"
 }
@@ -708,11 +994,17 @@ show_version() {
 }
 
 show_log() {
-    if [ -f "$LOGFILE" ]; then
-        echo "=== Журнал $LOGFILE (последние 40 строк) ==="
-        tail -n 40 "$LOGFILE"
+    _mode=$(vpn_current_mode)
+    if [ "$_mode" = "0" ]; then
+        _log="$LOGFILE"
     else
-        echo "Журнал $LOGFILE пуст или не создан."
+        _log="$XRAY_LOGFILE"
+    fi
+    if [ -f "$_log" ]; then
+        echo "=== Журнал $_log (последние 40 строк) ==="
+        tail -n 40 "$_log"
+    else
+        echo "Журнал $_log пуст или не создан."
     fi
 }
 
@@ -723,6 +1015,7 @@ case "$1" in
     uninstall)     uninstall_packet ;;
     add)           add_config "$2" ;;
     mode|profile)  manage_mode "$2" ;;
+    vpn)           manage_vpn "$2" "$3" ;;
     test)          run_test ;;
     log)           show_log ;;
     start|restart)
