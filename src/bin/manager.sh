@@ -369,7 +369,7 @@ manage_vpn() {
                     _title="${_desc}"
                 fi
                 if [ "$_server" = "1" ] || [ "$_idx" = "0" ]; then
-                    _plain="- ${_title}"
+                    _plain="-  ${_title}"
                 else
                     _plain="${_idx}. ${_title}"
                     [ "$_idx" != "0" ] && _valid="${_valid}, ${_idx}"
