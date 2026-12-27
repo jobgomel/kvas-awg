@@ -12,6 +12,7 @@ XRAY_BIN="${XRAY_BIN:-/opt/sbin/xray}"
 XRAY_CONF="${XRAY_CONF:-/opt/etc/awg/proxy.json}"
 XRAY_PIDFILE="${XRAY_PIDFILE:-/var/run/kvas-awg-xray.pid}"
 XRAY_LOGFILE="${XRAY_LOGFILE:-/tmp/kvas-awg-xray.log}"
+WIREPROXY_PIDFILE="${WIREPROXY_PIDFILE:-/var/run/wireproxy.pid}"
 AWG_CONF="${AWG_CONF:-/opt/etc/awg/awg.conf}"
 INPACE_EQUALS="${INPACE_EQUALS:-/opt/etc/inface_equals}"
 KVAS_RCI_URL="${KVAS_RCI_URL:-http://127.0.0.1:79/rci}"
@@ -395,4 +396,35 @@ vpn_rotate_log() {
         cat "${_file}.tmp" > "$_file" 2>/dev/null
         rm -f "${_file}.tmp"
     fi
+}
+
+# Проверить, что порт SOCKS5 уже слушается
+vpn_port_listening() {
+    _port="${PROXY_LOCAL_PORT_SOCKS:-10818}"
+    if ! command -v netstat >/dev/null 2>&1; then
+        return 0
+    fi
+    netstat -lnt 2>/dev/null | grep -qE "[:.]${_port}[[:space:]].*LISTEN"
+}
+
+# Дождаться запуска процесса и открытия порта SOCKS5
+vpn_wait_ready() {
+    _max="${1:-15}"
+    _i=0
+    _mode=$(vpn_current_mode)
+    if [ "$_mode" = "0" ]; then
+        _pf="${WIREPROXY_PIDFILE:-/var/run/wireproxy.pid}"
+    else
+        _pf="${XRAY_PIDFILE:-/var/run/kvas-awg-xray.pid}"
+    fi
+    while [ "$_i" -lt "$_max" ]; do
+        if [ -f "$_pf" ] && kill -0 "$(cat "$_pf")" 2>/dev/null; then
+            if vpn_port_listening; then
+                return 0
+            fi
+        fi
+        sleep 1
+        _i=$((_i + 1))
+    done
+    return 1
 }

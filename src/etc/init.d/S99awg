@@ -48,6 +48,21 @@ apply_mtu_hook() {
     fi
 }
 
+stop_pid() {
+    _pid="$1"
+    [ -z "$_pid" ] && return 0
+    kill "$_pid" 2>/dev/null || true
+    _i=0
+    while [ "$_i" -lt 5 ] && kill -0 "$_pid" 2>/dev/null; do
+        sleep 1
+        _i=$((_i + 1))
+    done
+    if kill -0 "$_pid" 2>/dev/null; then
+        kill -9 "$_pid" 2>/dev/null || true
+        sleep 1
+    fi
+}
+
 start_impl() {
     [ "$ENABLED" != "yes" ] && exit 0
 
@@ -125,7 +140,7 @@ stop_impl() {
     # 2. Остановка основного демона
     if [ "$MODE" != "0" ]; then
         if [ -f "$PIDFILE" ]; then
-            kill "$(cat "$PIDFILE")" 2>/dev/null
+            stop_pid "$(cat "$PIDFILE")"
             rm -f "$PIDFILE"
             echo "AmneziaWG (NDMS xray, nwg${MODE}) остановлен."
         else
@@ -133,7 +148,7 @@ stop_impl() {
         fi
     else
         if [ -f "$PIDFILE" ]; then
-            kill "$(cat "$PIDFILE")" 2>/dev/null
+            stop_pid "$(cat "$PIDFILE")"
             rm -f "$PIDFILE"
             echo "AmneziaWG (wireproxy) остановлен."
         else
