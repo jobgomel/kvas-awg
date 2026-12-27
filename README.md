@@ -29,6 +29,11 @@
   * Для переключения трафика достаточно выполнить `kvas vpn set`.
 * **Совместимость с Hysteria 2:** 
   * Использует порты `10818` (SOCKS5) ~~и `10819` (HTTP)~~, имя интерфейса `Proxy42`. Пакеты `kvas-hysteria` (порт 10808, `Proxy41`) и `kvas-awg` могут быть установлены параллельно на одном роутере без взаимных конфликтов.
+* **Режим совместимости с WireGuard NDMS 5.2:**
+  * Позволяет использовать штатное WireGuard/AmneziaWG-подключение NDMS (`nwgN`) как источник туннеля для SOCKS5 на порту `10818`.
+  * Публикует SOCKS5 через отдельный процесс `xray` с конфигом `/opt/etc/awg/proxy.json`; `Proxy42` продолжает работать без изменений.
+  * Для доступа к прокси из LAN задайте `XRAY_LISTEN_IP="0.0.0.0"` в `env.sh` (по умолчанию `127.0.0.1`).
+  * При нехватке места на `/opt` (меньше `COMPAT_KEEP_SPACE_MB`, по умолчанию 100 MB) бинарник `wireproxy` удаляется и восстанавливается при возврате в режим `0`.
 * **Автоопределение архитектуры процессора:** Автоматически скачивает и верифицирует нужный бинарник `wireproxy-awg` под платформы Keenetic:
   * `mipsle` (MediaTek MT7621AT, MT7628, EN7512, EN7516 — большинство роутеров Keenetic)
   * `arm` (ARMv7 32-bit: Cortex-A7 / Cortex-A9, например Ultra KN-1810, Giga KN-1010)
@@ -125,7 +130,30 @@ kvas-awg mode auto            # Автоподбор профиля под об�
 * **Мгновенное применение:** При переключении профиля служба `wireproxy` автоматически перезапустится с новыми лимитами Go Runtime (`GOMAXPROCS`, `GOMEMLIMIT`, `GOGC`, `GODEBUG`).
 * **Ручная правка:** Продвинутые пользователи могут задавать любые кастомные значения в файле `/opt/apps/kvas-awg/etc/conf/env.sh` (в статусе отобразится профиль `custom`).
 
-### 6. Удаление пакета
+### 6. Режим совместимости с WireGuard NDMS (`kvas-awg vpn`)
+Если в NDMS 5.2 уже настроено WireGuard/AmneziaWG-подключение (например, `nwg1`), пакет может использовать его вместо `wireproxy`:
+```bash
+kvas-awg vpn                # Показать текущий режим: 0:wireproxy или N:nwgN
+kvas-awg vpn set            # Интерактивный выбор режима (сканирует WireGuard NDMS)
+kvas-awg vpn set 0          # Переключиться на wireproxy (awg.conf)
+kvas-awg vpn set 1          # Переключиться на Wireguard1/nwg1 без интерактива
+```
+
+* Меню оформлено в стиле `kvas vpn set`: номер, имя подключения, IPv4 и статус `В СЕТИ`/`ОТКЛЮЧЕН`; текущий режим помечается как `текущий`.
+* Серверные подключения (`server-owned`) отображаются, но недоступны для выбора.
+* Для режима NDMS требуется установленный пакет `xray` (`/opt/sbin/xray`).
+* MTU `Proxy42` синхронизируется с MTU выбранного `nwgN`.
+* Лог xray в режиме NDMS: `/tmp/kvas-awg-xray.log`, размер ограничивается автоматически (watchdog).
+* `kvas-awg add` в режиме NDMS обновляет `/opt/etc/awg/awg.conf` без перезапуска xray.
+
+Настройки в `/opt/apps/kvas-awg/etc/conf/env.sh`:
+```sh
+XRAY_LISTEN_IP="127.0.0.1"     # 0.0.0.0 — доступ к SOCKS5 из LAN
+VPN_MODE="0"                   # текущий режим (0 = wireproxy, N = nwgN)
+COMPAT_KEEP_SPACE_MB=100       # порог удаления wireproxy при нехватке места
+```
+
+### 7. Удаление пакета
 Для полного удаления службы, бинарников и созданного прокси-интерфейса из KeeneticOS:
 ```bash
 kvas-awg uninstall
@@ -139,6 +167,7 @@ kvas-awg uninstall
 /opt/apps/kvas-awg/
 ├── bin/
 │   ├── manager.sh              # Главный CLI-инструмент управления
+│   ├── vpn_lib.sh              # Функции режима совместимости NDMS (сканер, конфиг xray, MTU)
 │   └── wireproxy               # Userspace Go-бинарник wireproxy-awg
 └── etc/
     ├── conf/

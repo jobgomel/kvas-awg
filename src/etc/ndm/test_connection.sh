@@ -7,6 +7,11 @@ if [ -f /opt/apps/kvas-awg/etc/conf/env.sh ]; then
 elif [ -f "$(dirname "$0")/../conf/env.sh" ]; then
     . "$(dirname "$0")/../conf/env.sh"
 fi
+if [ -f /opt/apps/kvas-awg/bin/vpn_lib.sh ]; then
+    . /opt/apps/kvas-awg/bin/vpn_lib.sh
+elif [ -f "$(dirname "$0")/../../bin/vpn_lib.sh" ]; then
+    . "$(dirname "$0")/../../bin/vpn_lib.sh"
+fi
 
 PROXY_LOCAL_IP="${PROXY_LOCAL_IP:-127.0.0.1}"
 PROXY_LOCAL_PORT_SOCKS="${PROXY_LOCAL_PORT_SOCKS:-10818}"
@@ -95,7 +100,21 @@ if [ "$IP_ONLY" -eq 1 ]; then
     exit 1
 fi
 
-echo "Выполняется проверка проксирования через AmneziaWG 3.1 (wireproxy)..."
+MODE=$(vpn_current_mode 2>/dev/null || echo 0)
+if [ "$MODE" != "0" ]; then
+    _nwg=$(vpn_nwg_for_index "$MODE")
+    echo "Выполняется проверка проксирования через WireGuard NDMS (Wireguard${MODE}/${_nwg}, xray)..."
+    _line=$(vpn_get_iface "$MODE")
+    _state=$(printf '%s\n' "$_line" | cut -d'|' -f5)
+    if [ -z "$_state" ] || [ "$_state" = "unknown" ]; then
+        _state=$(vpn_sysfs_state "$_nwg")
+    fi
+    if [ "$_state" != "up" ]; then
+        printf "${YELLOW}Предупреждение: интерфейс %s находится в состоянии '%s'.${NC}\n" "$_nwg" "${_state:-unknown}"
+    fi
+else
+    echo "Выполняется проверка проксирования через AmneziaWG 3.1 (wireproxy)..."
+fi
 
 if check_proxy; then
     printf "${GREEN}Тест успешно пройден!${NC}\n"
@@ -105,7 +124,12 @@ else
     printf "${RED}Ошибка теста! Прокси-сервер не отвечает или туннель не установил соединение.${NC}\n"
     printf "${YELLOW}Рекомендации:${NC}\n"
     echo " 1. Проверьте статус службы: kvas-awg"
-    echo " 2. Убедитесь, что параметры в ссылке (add) были верными."
-    echo " 3. Проверьте журнал: cat /var/log/wireproxy.log"
+    if [ "$MODE" != "0" ]; then
+        echo " 2. Проверьте состояние Wireguard${MODE}/${_nwg} и выбранный режим: kvas-awg vpn set"
+        echo " 3. Проверьте журнал: cat /tmp/kvas-awg-xray.log"
+    else
+        echo " 2. Убедитесь, что параметры в ссылке (add) были верными."
+        echo " 3. Проверьте журнал: cat /var/log/wireproxy.log"
+    fi
     exit 1
 fi
