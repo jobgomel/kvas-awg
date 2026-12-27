@@ -56,7 +56,8 @@ FINAL_CONFIG_PATH="${FINAL_CONFIG_DIR}/awg.conf"
 SYSTEM_INIT_PATH="/opt/etc/init.d/S99awg"
 PIDFILE="/var/run/wireproxy.pid"
 LOGFILE="/var/log/wireproxy.log"
-PROXY_CONF="/opt/etc/awg/proxy.conf"
+PROXY_CONF="/opt/etc/awg/proxy.json"
+LEGACY_PROXY_CONF="/opt/etc/awg/proxy.conf"
 XRAY_PIDFILE="/var/run/kvas-awg-xray.pid"
 XRAY_LOGFILE="/tmp/kvas-awg-xray.log"
 
@@ -257,12 +258,13 @@ vpn_switch() {
             return 1
         fi
         echo -e "Сформирован конфиг: ${GREEN}${PROXY_CONF}${NC}"
-        _xtest=$("$XRAY_BIN" run -test -format=json -c "$PROXY_CONF" 2>&1)
+        _xtest=$("$XRAY_BIN" run -test -c "$PROXY_CONF" 2>&1)
         if [ $? -ne 0 ]; then
             echo -e "${RED}Ошибка: xray отклонил конфиг $PROXY_CONF:${NC}"
             printf '%s\n' "$_xtest" | head -n 5
             return 1
         fi
+        rm -f "$LEGACY_PROXY_CONF"
 
         if [ -f "$SYSTEM_INIT_PATH" ]; then
             "$SYSTEM_INIT_PATH" stop >/dev/null 2>&1 || true
@@ -332,50 +334,82 @@ manage_vpn() {
             fi
 
             _cur=$(vpn_current_mode)
-            _cur_desc="0:wireproxy"
-            [ "$_cur" != "0" ] && _cur_desc="${_cur}:$(vpn_nwg_for_index "$_cur")"
-            echo "Текущий режим: ${_cur_desc}"
-            echo ""
-            if [ "$_cur" = "0" ]; then
-                echo -e " ${GREEN}*0. wireproxy (текущий)${NC}"
+            _valid="0"
+            _line_sep="--------------------------------------------------------------------"
+            echo "$_line_sep"
+            echo -e "${GREEN}Выберите VPN интерфейс для работы пакета ${APP_NAME}${NC}"
+            echo "$_line_sep"
+
+            # Строка 0: wireproxy
+            _wplain="0. wireproxy [${PROXY_LOCAL_IP:-127.0.0.1}:${PROXY_LOCAL_PORT_SOCKS:-10818}]"
+            if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+                _wst="В СЕТИ"; _wcol="$GREEN"
             else
-                echo "  0. wireproxy"
+                _wst="ОТКЛЮЧЕН"; _wcol="$RED"
             fi
+            if [ "$_cur" = "0" ]; then
+                _wplain="${_wplain} текущий"
+                _wshown="${BLUE}${_wplain}${NC}"
+            else
+                _wshown="$_wplain"
+            fi
+            _plen=${#_wplain}; _slen=${#_wst}
+            _pad=$((68 - _plen - _slen)); [ "$_pad" -lt 1 ] && _pad=1
+            printf '%b' "$_wshown"
+            printf "%${_pad}s" ""
+            printf "%b%s%b\n" "$_wcol" "$_wst" "$NC"
 
             _scan=$(vpn_scan_interfaces)
-            if [ -n "$_scan" ]; then
-                printf '%s\n' "$_scan" | while IFS='|' read -r _idx _nwg _desc _ip _state _mtu _server _peers _mask; do
-                    [ -z "$_idx" ] && continue
-                    [ -z "$_desc" ] && _desc="-"
-                    [ -z "$_ip" ] && _ip="-"
-                    [ -z "$_state" ] && _state="unknown"
-                    [ -z "$_mtu" ] && _mtu="-"
-                    [ -z "$_peers" ] && _peers="-"
-                    if [ "$_server" = "1" ]; then
-                        printf "    - %-5s %-24s %-15s %-7s mtu %-5s %s [server, выбор недоступен]\n" \
-                            "$_nwg" "$_desc" "$_ip" "$_state" "$_mtu" "$_peers"
-                    elif [ "$_idx" = "0" ]; then
-                        printf "    - %-5s %-24s %-15s %-7s mtu %-5s %s [индекс 0 зарезервирован: wireproxy]\n" \
-                            "$_nwg" "$_desc" "$_ip" "$_state" "$_mtu" "$_peers"
-                    elif [ "$_idx" = "$_cur" ]; then
-                        printf " ${GREEN}*%s.${NC} %-5s %-24s %-15s %-7s mtu %-5s %s\n" \
-                            "$_idx" "$_nwg" "$_desc" "$_ip" "$_state" "$_mtu" "$_peers"
-                    else
-                        printf "  %s. %-5s %-24s %-15s %-7s mtu %-5s %s\n" \
-                            "$_idx" "$_nwg" "$_desc" "$_ip" "$_state" "$_mtu" "$_peers"
-                    fi
-                done
-            fi
+            while IFS='|' read -r _idx _nwg _desc _ip _state _mtu _server _peers _mask; do
+                [ -z "$_idx" ] && continue
+                [ -z "$_desc" ] && _desc="Wireguard${_idx}"
+                if [ "$_ip" != "" ]; then
+                    _title="${_desc} [${_ip}]"
+                else
+                    _title="${_desc}"
+                fi
+                if [ "$_server" = "1" ] || [ "$_idx" = "0" ]; then
+                    _plain="- ${_title}"
+                else
+                    _plain="${_idx}. ${_title}"
+                    [ "$_idx" != "0" ] && _valid="${_valid}, ${_idx}"
+                fi
+                if [ "$_state" = "up" ]; then
+                    _st="В СЕТИ"; _col="$GREEN"
+                else
+                    _st="ОТКЛЮЧЕН"; _col="$RED"
+                fi
+                if [ "$_cur" != "0" ] && [ "$_idx" = "$_cur" ]; then
+                    _plain="${_plain} текущий"
+                    _shown="${BLUE}${_plain}${NC}"
+                else
+                    _shown="$_plain"
+                fi
+                _plen=${#_plain}; _slen=${#_st}
+                _pad=$((68 - _plen - _slen)); [ "$_pad" -lt 1 ] && _pad=1
+                printf '%b' "$_shown"
+                printf "%${_pad}s" ""
+                printf "%b%s%b\n" "$_col" "$_st" "$NC"
+            done << EOF
+$_scan
+EOF
 
             while :; do
-                printf "\nВыберите режим или q для выхода: "
+                echo "$_line_sep"
+                printf "${BLUE}Выберите номер варианта VPN соединения (${_valid}) | Q-выход:${NC} "
                 if ! read -r _choice; then
                     echo ""
                     return 0
                 fi
                 _choice=$(printf '%s' "$_choice" | tr -d ' \t\r')
                 case "$_choice" in
-                    ''|q|Q) return 0 ;;
+                    q|Q)
+                        echo ""
+                        echo "$_line_sep"
+                        echo -e "${RED}Процедура настройки прервана пользователем!${NC}"
+                        echo "$_line_sep"
+                        return 0
+                        ;;
                 esac
                 case "$_choice" in
                     *[!0-9]*)
@@ -883,7 +917,7 @@ uninstall_packet() {
 
     echo "Удаление симлинков и файлов пакета..."
     rm -f /opt/bin/kvas-awg /opt/bin/wireproxy /opt/etc/ndm/ifstatechanged.d/010-awg-mtu.sh "$SYSTEM_INIT_PATH" "$PIDFILE" "$LOGFILE"
-    rm -f "$PROXY_CONF" "$XRAY_PIDFILE" "$XRAY_LOGFILE"
+    rm -f "$PROXY_CONF" "$LEGACY_PROXY_CONF" "$XRAY_PIDFILE" "$XRAY_LOGFILE"
     rm -rf "$FINAL_CONFIG_DIR" "$APP_BASE"
     echo -e "${GREEN}Пакет kvas-awg успешно и полностью удален.${NC}"
 }

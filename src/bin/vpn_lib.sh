@@ -9,7 +9,7 @@
 : "${VPN_MODE:=0}"
 
 XRAY_BIN="${XRAY_BIN:-/opt/sbin/xray}"
-XRAY_CONF="${XRAY_CONF:-/opt/etc/awg/proxy.conf}"
+XRAY_CONF="${XRAY_CONF:-/opt/etc/awg/proxy.json}"
 XRAY_PIDFILE="${XRAY_PIDFILE:-/var/run/kvas-awg-xray.pid}"
 XRAY_LOGFILE="${XRAY_LOGFILE:-/tmp/kvas-awg-xray.log}"
 AWG_CONF="${AWG_CONF:-/opt/etc/awg/awg.conf}"
@@ -303,7 +303,7 @@ vpn_sync_proxy42_mtu() {
     vpn_apply_proxy42_mtu "$_desired"
 }
 
-# Сгенерировать /opt/etc/awg/proxy.conf для выбранного индекса NDMS
+# Сгенерировать /opt/etc/awg/proxy.json для выбранного индекса NDMS
 vpn_generate_xray_config() {
     _idx="$1"
     _out="${2:-$XRAY_CONF}"

@@ -62,7 +62,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 export INPACE_EQUALS="$TMP_DIR/inface_equals"
 export KVAS_SYSFS_NET="$TMP_DIR/sysfs"
 export AWG_CONF="$TMP_DIR/awg.conf"
-export XRAY_CONF="$TMP_DIR/proxy.conf"
+export XRAY_CONF="$TMP_DIR/proxy.json"
 export XRAY_LOGFILE="$TMP_DIR/xray.log"
 export KVAS_RCI_URL="http://127.0.0.1:1/rci"
 export XRAY_LISTEN_IP="127.0.0.1"
@@ -110,8 +110,8 @@ assert_contains "$SCAN_FB" "2|nwg2|Wireguard VPN Server|172.16.6.1|up|1324|0||" 
 
 echo "Test Group 4: xray config generation"
 
-assert_true "KVAS_AWG_RCI_JSON_FILE='$FIXTURE' vpn_generate_xray_config 1 '$TMP_DIR/proxy.conf'" "Generate config for Wireguard1"
-CONF_CONTENT=$(cat "$TMP_DIR/proxy.conf")
+assert_true "KVAS_AWG_RCI_JSON_FILE='$FIXTURE' vpn_generate_xray_config 1 '$TMP_DIR/proxy.json'" "Generate config for Wireguard1"
+CONF_CONTENT=$(cat "$TMP_DIR/proxy.json")
 assert_contains "$CONF_CONTENT" '"listen": "127.0.0.1"' "Default listen IP"
 assert_contains "$CONF_CONTENT" '"port": 10818' "Socks port from env"
 assert_contains "$CONF_CONTENT" '"sendThrough": "10.9.9.9"' "sendThrough from selected interface"

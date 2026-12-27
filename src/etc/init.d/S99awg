@@ -19,7 +19,7 @@ MTU_HOOK="/opt/apps/kvas-awg/etc/ndm/ifstatechanged.d/010-awg-mtu.sh"
 MODE=$(vpn_current_mode 2>/dev/null || echo 0)
 if [ "$MODE" != "0" ]; then
     PROG="${XRAY_BIN:-/opt/sbin/xray}"
-    CONF="${XRAY_CONF:-/opt/etc/awg/proxy.conf}"
+    CONF="${XRAY_CONF:-/opt/etc/awg/proxy.json}"
     PIDFILE="${XRAY_PIDFILE:-/var/run/kvas-awg-xray.pid}"
     LOGFILE="${XRAY_LOGFILE:-/tmp/kvas-awg-xray.log}"
 fi
@@ -70,11 +70,12 @@ start_impl() {
             echo "Не удалось сформировать конфиг $CONF для режима ${MODE}:nwg${MODE}."
             exit 1
         fi
+        rm -f /opt/etc/awg/proxy.conf
         if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
             echo "AmneziaWG (NDMS xray, nwg${MODE}) уже запущен."
         else
             vpn_rotate_log "$LOGFILE" "${MAX_LOG_SIZE:-262144}"
-            "$PROG" run -format=json -c "$CONF" >> "$LOGFILE" 2>&1 &
+            "$PROG" run -c "$CONF" >> "$LOGFILE" 2>&1 &
             echo $! > "$PIDFILE"
             touch "$ACTIVE_FLAG"
             echo "AmneziaWG (NDMS xray, nwg${MODE}) успешно запущен."
